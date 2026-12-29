@@ -75,7 +75,8 @@ Stavba `app.js`: import → `build()` (geometrie po rotaci a posunu) → `topolo
    Body na kružnici (odchylka < 0,01) → přesný oblouk.
 4. Knihovna **BREP_cam =0.31.0** (`generate_with_context`, `Strategy::Pocket2D`, vlastní `PlanarInput`):
    obvodové kapsování zevnitř ven, dokončení stěny, do hloubky po kapsách, šroubovicový sjezd;
-   kde se nevejde, sjíždí kolmo o jednu třísku.
+   kde se nevejde, `no_plunge` nahradí kolmý sjezd šikmým (tam a zpět po následující dráze, úhel `ramp_angle`);
+   zápichy do materiálu uživatel nechce.
 5. Pohyby → G0/G1/G2/G3, posuv omezen na max(feed, plunge), hlavička Makera, konec M9/M05/G28/M02.
 6. Kontroly (oddíl 3).
 

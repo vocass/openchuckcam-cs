@@ -145,6 +145,66 @@ fn hits(items: &[Item], tip: P3, r: f64, dir: usize, zero: P3) -> Option<&'stati
     None
 }
 
+#[derive(Clone)]
+struct Move { code: &'static str, to: Point3, center: Option<Point3>, feed: Option<f64> }
+
+/// Body po cca 0,1 mm podél pohybu z bodu `s` (bez bodu `s`).
+fn samples(s: Point3, m: &Move) -> Vec<Point3> {
+    let to = m.to;
+    if let Some(c) = m.center {
+        let r = (s.x - c.x).hypot(s.y - c.y);
+        let a0 = (s.y - c.y).atan2(s.x - c.x);
+        let mut da = (to.y - c.y).atan2(to.x - c.x) - a0;
+        let tau = std::f64::consts::TAU;
+        if m.code == "G3" { while da <= 1e-6 { da += tau } } else { while da >= -1e-6 { da -= tau } }
+        let k = ((da.abs() * r / 0.1).ceil() as usize).max(1);
+        (1..=k).map(|i| { let a = a0 + da * i as f64 / k as f64; Point3::new(c.x + r * a.cos(), c.y + r * a.sin(), to.z) }).collect()
+    } else {
+        let k = ((s.distance(to) / 0.1).ceil() as usize).max(1);
+        (1..=k).map(|i| { let u = i as f64 / k as f64; Point3::new(s.x + (to.x - s.x) * u, s.y + (to.y - s.y) * u, s.z + (to.z - s.z) * u) }).collect()
+    }
+}
+
+/// Žádné zápichy: kolmý sjezd do materiálu nahradí šikmým, tam a zpět po dráze, která po něm následuje.
+fn no_plunge(moves: Vec<Move>, step: f64, top: f64, angle: f64) -> Result<Vec<Move>, String> {
+    let mut out: Vec<Move> = Vec::new();
+    let mut i = 0;
+    while i < moves.len() {
+        let m = &moves[i];
+        let down = out.last().is_some_and(|a| m.code == "G1" && (a.to.x - m.to.x).abs() < 1e-6 && (a.to.y - m.to.y).abs() < 1e-6 && a.to.z > m.to.z + 1e-6 && m.to.z < top - 1e-6);
+        if !down { out.push(m.clone()); i += 1; continue; }
+        let start = out.last().unwrap().to;
+        let z = m.to.z;
+        // dráha ve stejné hloubce hned po sjezdu
+        let mut path = vec![m.to];
+        for n in &moves[i + 1..] {
+            if n.code == "G0" || (n.to.z - z).abs() > 1e-6 { break; }
+            let more = samples(*path.last().unwrap(), n);
+            path.extend(more);
+            if path.len() > 200 { break; }
+        }
+        let dist: Vec<f64> = path.windows(2).map(|w| w[0].distance(w[1])).collect();
+        if dist.iter().sum::<f64>() < 0.2 { return Err(format!("v hloubce {:.2} mm není místo na šikmý nájezd – použij menší frézu", -z)); }
+        let from = (z + step + 0.05).min(top + 0.05).min(start.z);
+        let need = (from - z) / angle.to_radians().tan();
+        out.push(Move { code: "G1", to: Point3::new(start.x, start.y, from), center: None, feed: m.feed });
+        // polovina délky vpřed, stejnou cestou zpět; opakovat, dokud není v hloubce
+        let (mut n, mut len) = (0, 0.0);
+        while n < dist.len() && len < need / 2.0 { len += dist[n]; n += 1; }
+        let turns = (need / (2.0 * len)).ceil().max(1.0) as usize;
+        let total = 2.0 * len * turns as f64;
+        let mut run = 0.0;
+        for _ in 0..turns {
+            for (a, b) in (0..n).map(|k| (k, k + 1)).chain((0..n).rev().map(|k| (k + 1, k))) {
+                run += dist[a.min(b)];
+                out.push(Move { code: "G1", to: Point3::new(path[b].x, path[b].y, from - (from - z) * (run / total).min(1.0)), center: None, feed: m.feed });
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
 struct Gen { blocked: Option<&'static str>, size: [f64; 3], lines: Vec<String>, seconds: f64, gouge: f64, deepest: f64 }
 
 fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
@@ -235,22 +295,22 @@ fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
         let path = generate_with_context(&gi, &ctx, &mut runner).map_err(|e| format!("kapsa {}: {e}", n + 1))?;
         let mut seen: Vec<(&str, usize)> = Vec::new();
         for d in path.report.errors.iter().chain(&path.report.warnings) {
-            let text = if d.code.starts_with("ramp") { "místy není místo na šroubovici, fréza tam sjíždí kolmo (o jednu třísku)" } else { d.message.as_str() };
+            let text = if d.code.starts_with("ramp") { "místy není místo na šroubovici, fréza tam sjíždí šikmo tam a zpět po dráze" } else { d.message.as_str() };
             match seen.iter_mut().find(|x| x.0 == text) { Some(x) => x.1 += 1, None => seen.push((text, 1)) }
         }
         for (text, k) in seen { log.push(format!("kapsa {}: {text} [{k}x]", n + 1)); }
         log.push(format!("kapsa {}: od {:.2} do hloubky {depth:.2} mm, {} pohybů", n + 1, -top + 0.0, path.motions.len()));
-        all.push((n, path));
+        all.push((n, top, path));
     }
 
     let f3 = |v: f64| format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v });
-    for (n, path) in all {
+    for (n, top, path) in all {
         gen.lines.push(format!(";@MKR|TOOLPATH_START|toolpath_number={}", n + 1));
         if n == 0 { gen.lines.extend([format!("M5"), String::new(), format!("; T{}-Freza {}mm", p.tool_number, p.tool_diameter), String::new(), format!("T{} M6", p.tool_number)]); }
         gen.lines.push("M7".into());
         gen.lines.push(format!("G0 Z{}", f3(p.safe_z)));
         if n == 0 { gen.lines.push(format!("S{} M3", p.rpm)); }
-        let mut at: Option<Point3> = None;
+        let mut moves = Vec::new();
         for m in &path.motions {
             let feed = match m.feed { Feed::Rate(v) => Some(v), _ => None };
             let (code, to, center) = match &m.kind {
@@ -262,6 +322,11 @@ fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
                 MotionKind::SpindleOn { .. } | MotionKind::SpindleOff | MotionKind::ToolChange { .. } => continue,
                 other => return Err(format!("neznámý pohyb: {other:?}")),
             };
+            moves.push(Move { code, to, center, feed });
+        }
+        let moves = no_plunge(moves, p.step_down, top, p.ramp_angle).map_err(|e| format!("kapsa {}: {e}", n + 1))?;
+        let mut at: Option<Point3> = None;
+        for Move { code, to, center, feed } in moves {
             // první pohyb: nejdřív nad místo v bezpečné výšce
             if at.is_none() { gen.lines.push(format!("G0 X{} Y{}", f3(to.x), f3(to.y))); }
             let mut l = format!("{code} X{} Y{} Z{}", f3(to.x), f3(to.y), f3(to.z));
