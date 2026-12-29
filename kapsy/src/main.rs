@@ -10,7 +10,11 @@ use std::collections::HashMap;
 #[derive(Deserialize)]
 struct Job { model: String, items: Vec<Item>, mesh: Option<Mesh> }
 #[derive(Deserialize)]
-struct Item { kind: String, face: Option<usize>, #[serde(default)] note: String, min: Option<P3>, max: Option<P3>, x0: Option<f64>, x1: Option<f64>, diameter: Option<f64> }
+struct Item { kind: String, face: Option<usize>, #[serde(default)] note: String, min: Option<P3>, max: Option<P3>, x0: Option<f64>, x1: Option<f64>, diameter: Option<f64>,
+    /// Kapsa bez plochy dna: kruh [x, y, r] v souřadnicích obrábění a směr čela v modelu.
+    circle: Option<[f64; 3]>, normal: Option<P3>,
+    /// Ručně zadaný začátek a konec v mm pod nulou (nepovinné).
+    top: Option<f64>, depth: Option<f64> }
 #[derive(Deserialize)]
 struct Mesh { positions: Vec<f64>, faces: Vec<usize> }
 #[derive(Deserialize, serde::Serialize, Clone)]
@@ -145,15 +149,21 @@ struct Gen { blocked: Option<&'static str>, size: [f64; 3], lines: Vec<String>, 
 
 fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
     let mesh = job.mesh.as_ref().ok_or("v souboru chybí model: ulož značky znovu v nové verzi aplikace")?;
-    let pockets: Vec<usize> = job.items.iter().filter(|i| i.kind == "pocket").filter_map(|i| i.face).collect();
+    let pockets: Vec<&Item> = job.items.iter().filter(|i| i.kind == "pocket" && (i.face.is_some() || i.circle.is_some())).collect();
     if pockets.is_empty() { return Err("v souboru není žádná plocha označená „Kapsa“".into()); }
     let tris: Vec<[P3; 3]> = mesh.positions.chunks_exact(9).map(|c| [[c[0], c[1], c[2]], [c[3], c[4], c[5]], [c[6], c[7], c[8]]]).collect();
     let mut log = Vec::new();
     let mut dir = None;
-    for f in &pockets {
-        let own: Vec<[P3; 3]> = tris.iter().zip(&mesh.faces).filter(|(_, x)| *x == f).map(|(t, _)| *t).collect();
-        if own.is_empty() { return Err(format!("plocha {f} v modelu není")); }
-        let d = direction(&own)?;
+    for item in &pockets {
+        let d = match (item.face, item.normal) {
+            (Some(f), _) => {
+                let own: Vec<[P3; 3]> = tris.iter().zip(&mesh.faces).filter(|(_, x)| **x == f).map(|(t, _)| *t).collect();
+                if own.is_empty() { return Err(format!("plocha {f} v modelu není")); }
+                direction(&own)?
+            }
+            (None, Some(n)) => (0..6).find(|&d| turn(n, d) == [0.0, 0.0, 1.0]).ok_or("normal musí být jeden ze směrů os")?,
+            _ => return Err("kruhová kapsa potřebuje položku normal".into()),
+        };
         if dir.is_some_and(|x| x != d) { return Err("kapsy míří různými směry – pro každé upnutí ulož značky zvlášť".into()); }
         dir = Some(d);
     }
@@ -191,16 +201,24 @@ fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
 
     let mut all = Vec::new();
     let mut gen = Gen { blocked: None, size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]], lines: Vec::new(), seconds: 0.0, gouge: 0.0, deepest: 0.0 };
-    for (n, f) in pockets.iter().enumerate() {
-        let floor = t.iter().zip(&mesh.faces).find(|(_, x)| *x == f).unwrap().0[0][2];
+    for (n, item) in pockets.iter().enumerate() {
+        let face_z = item.face.map(|f| t.iter().zip(&mesh.faces).find(|(_, x)| **x == f).unwrap().0[0][2]);
+        let floor = item.depth.map(|d| -d).or(face_z).ok_or(format!("kapsa {}: chybí hloubka (depth)", n + 1))?;
+        if face_z.is_some_and(|z| floor < z - 0.01) { return Err(format!("kapsa {}: zadaná hloubka je pod dnem plochy", n + 1)); }
         let depth = -floor;
+        let top = -item.top.unwrap_or(0.0);
+        if depth <= -top + 0.01 { return Err(format!("kapsa {}: top musí být menší než hloubka", n + 1)); }
         if depth > p.flute_length + 1e-6 {
             return Err(format!("kapsa {} je hluboká {depth:.2} mm, ale břit frézy má jen {:.1} mm", n + 1, p.flute_length));
         }
-        let region = outline(&t, &mesh.faces, *f, floor)?;
-        let input = PlanarInput { regions: vec![PlanarRegion { region, z: floor, upward: true }], chains: vec![], circles: vec![], stock_top: Some(0.0) };
+        let region = match (item.face, item.circle) {
+            (Some(f), _) => outline(&t, &mesh.faces, f, face_z.unwrap())?,
+            (None, Some([x, y, r])) => Region::new(vec![Loop::circle(Point2::new(x, y), r, true)], &tol).map_err(|e| format!("kruh kapsy je neplatný: {e:?}"))?,
+            _ => unreachable!(),
+        };
+        let input = PlanarInput { regions: vec![PlanarRegion { region, z: floor, upward: true }], chains: vec![], circles: vec![], stock_top: Some(top) };
         let mut params = brep_cam::Pocket2dParams::default();
-        params.depths = Depths { top: Some(0.0), bottom: Some(floor), step_down: p.step_down, depth_first: true, ..Default::default() };
+        params.depths = Depths { top: Some(top), bottom: Some(floor), step_down: p.step_down, depth_first: true, ..Default::default() };
         params.stepover = Stepover { distance: p.stepover, ..Default::default() };
         params.wall_finish = true;
         params.keep_islands = true;
@@ -221,7 +239,7 @@ fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
             match seen.iter_mut().find(|x| x.0 == text) { Some(x) => x.1 += 1, None => seen.push((text, 1)) }
         }
         for (text, k) in seen { log.push(format!("kapsa {}: {text} [{k}x]", n + 1)); }
-        log.push(format!("kapsa {}: hloubka {depth:.2} mm, {} pohybů", n + 1, path.motions.len()));
+        log.push(format!("kapsa {}: od {:.2} do hloubky {depth:.2} mm, {} pohybů", n + 1, -top + 0.0, path.motions.len()));
         all.push((n, path));
     }
 

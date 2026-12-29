@@ -48,7 +48,9 @@ Nekontroluje se: zakázané PLOCHY, tvar držáku/vřetena, přejezdy mezi upnut
 - položky: `clamp{x0,x1,diameter,holder}`, `forbid{min,max}` nebo `{face}`, `pocket{face,faceFrom,faceMin,faceMax,sample,triangles}`,
   `fix{at,gcodeFile,line,gcode}`, `note{at}`, `measure{from,to,distance,delta}`, `dia{center,diameter,axis}`,
   `point{at}`, `draw{points}`; každá má `id, kind, note`
-- modul čte: `model`, `mesh`, `items[].{kind,face,note,min,max,x0,x1,diameter}`
+- modul čte: `model`, `mesh`, `items[].{kind,face,note,min,max,x0,x1,diameter,circle,normal,top,depth}`
+- ručně (zatím jen Claude, stránka to neumí): u položky `pocket` lze dát `top` a `depth` (mm pod nulou, mělčí než dno plochy),
+  nebo místo `face` kruh `circle: [x, y, r]` (souřadnice G-kódu) s `normal` (směr čela v modelu) a `depth`
 
 ## 5. Zakreslovací stránka
 Zdroj: `zakreslovani/ui.html` (vzhled, popisky), `app.js` (logika), `build.py` (složí jeden HTML), `package.json`
