@@ -205,6 +205,29 @@ fn no_plunge(moves: Vec<Move>, step: f64, top: f64, angle: f64) -> Result<Vec<Mo
     Ok(out)
 }
 
+/// Vypustí otáčky šroubovice, které jedou vzduchem nad už vyfrézovanou vrstvou, a nahradí je přímým sjezdem.
+fn no_air(moves: Vec<Move>, step: f64) -> Vec<Move> {
+    let full = |a: &Move, b: &Move| b.center.is_some() && (a.to.x - b.to.x).abs() < 1e-6 && (a.to.y - b.to.y).abs() < 1e-6 && b.to.z < a.to.z - 1e-6;
+    let mut out: Vec<Move> = Vec::new();
+    let mut i = 0;
+    while i < moves.len() {
+        if !out.last().is_some_and(|a| full(a, &moves[i])) { out.push(moves[i].clone()); i += 1; continue; }
+        let mut end = i + 1;
+        while end < moves.len() && full(&moves[end - 1], &moves[end]) { end += 1; }
+        // poslední otáčka šroubovice nemusí být celá: hloubka vrstvy je i z následujícího oblouku
+        let level = moves[end..].first().filter(|m| m.center.is_some()).map_or(moves[end - 1].to.z, |m| m.to.z.min(moves[end - 1].to.z));
+        let mut k = i;
+        while k < end && moves[k].to.z >= level + step + 0.1 { k += 1; }
+        if k > i {
+            let a = out.last().unwrap().to;
+            out.push(Move { code: "G1", to: Point3::new(a.x, a.y, moves[k - 1].to.z), center: None, feed: moves[i].feed.map(|f| f * 2.0) });
+        }
+        out.extend_from_slice(&moves[k..end]);
+        i = end;
+    }
+    out
+}
+
 struct Gen { blocked: Option<&'static str>, size: [f64; 3], lines: Vec<String>, seconds: f64, gouge: f64, deepest: f64 }
 
 fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
@@ -324,7 +347,7 @@ fn run(job: &Job, p: &Params) -> Result<(Gen, Vec<String>), String> {
             };
             moves.push(Move { code, to, center, feed });
         }
-        let moves = no_plunge(moves, p.step_down, top, p.ramp_angle).map_err(|e| format!("kapsa {}: {e}", n + 1))?;
+        let moves = no_air(no_plunge(moves, p.step_down, top, p.ramp_angle).map_err(|e| format!("kapsa {}: {e}", n + 1))?, p.step_down);
         let mut at: Option<Point3> = None;
         for Move { code, to, center, feed } in moves {
             // první pohyb: nejdřív nad místo v bezpečné výšce
@@ -377,7 +400,7 @@ fn gcode(job: &Job, p: &Params, g: &Gen) -> String {
     let mut h = vec![
         ";@MKR|BEGIN".to_string(), ";@MKR|SCHEMA v=1.0.0".into(), ";@MKR|MACHINE id=Z1|name=Makera Z1".into(), ";@MKR|MATERIAL name=Aluminium 6061".into(),
         format!(";@MKR|STOCK id=cuboid|length={0:.3}|width={1:.3}|height={2:.3}|diameter=0", g.size[0], g.size[1], g.size[2]), format!(";@MKR|ORIGIN id=0|type_name=topCenter|x=0|y=0|z={:.3}", g.size[2] / 2.0), ";@MKR|CAM name=kapsy".into(), ";@MKR|UNIT value=mm".into(), ";@MKR|MAXFEEDRATE value=1200".into(),
-        format!(";@MKR|TOOL number={n}|id={n}|name=Freza {d}mm|type=flat|handlediameter=3.175|sticklength=20|shoulderlength={l}|flutelength={l}|diameter={d}|tipdiameter={d}|cornerradius=0|angle=0|halfAngle=0", n = p.tool_number, d = p.tool_diameter, l = p.flute_length),
+        format!(";@MKR|TOOL number={n}|id={n}|name=Freza {d}mm|type=flat|handlediameter=3.175|sticklength={s}|shoulderlength={l}|flutelength={l}|diameter={d}|tipdiameter={d}|cornerradius=0|angle=0|halfAngle=0", n = p.tool_number, d = p.tool_diameter, l = p.flute_length, s = p.flute_length.max(20.0)),
         format!(";@MKR|TIME seconds={}", g.seconds as u64),
     ];
     for (i, _) in job.items.iter().filter(|i| i.kind == "pocket").enumerate() { h.push(format!(";@MKR|TOOLPATH number={}|tool_number={}|name=[T{}]kapsa", i + 1, p.tool_number, p.tool_number)); }
