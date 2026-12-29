@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="cs"><head><meta charset="utf-8"><title>Zakreslování – upnutí, zóny, měření</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px system-ui,Segoe UI,sans-serif;display:grid;grid-template-rows:auto 1fr auto;grid-template-columns:1fr 340px;height:100vh;background:#1e2329;color:#e6e9ee}
+header{grid-column:1/3;display:flex;flex-wrap:wrap;gap:4px;padding:6px;background:#2a3038;align-items:center}
+button,select,input,textarea,label.btn{font:inherit;background:#3a424d;color:#eef;border:1px solid #556;border-radius:4px;padding:4px 8px;cursor:pointer}
+input,textarea{cursor:text;background:#20252b}input[type=number]{width:74px}input[type=range]{padding:0}
+button.on{background:#2f6fd6;border-color:#8ab4ff}.sep{width:1px;height:24px;background:#556;margin:0 4px}
+#view{position:relative;overflow:hidden}#view canvas{display:block}
+#labels div{position:absolute;pointer-events:none;background:#000b;border-radius:3px;padding:1px 5px;transform:translate(8px,-50%);white-space:nowrap}
+#hint{position:absolute;left:8px;top:8px;background:#000a;padding:5px 9px;border-radius:4px;max-width:70%}
+#cursor{position:absolute;left:8px;bottom:8px;background:#000a;padding:5px 9px;border-radius:4px;font-variant-numeric:tabular-nums}
+aside{overflow:auto;background:#252a31;padding:8px}h3{margin:10px 0 4px;font-size:13px;color:#9fc0ff}
+.item{border:1px solid #475;border-radius:5px;padding:6px;margin:5px 0;background:#2d333c}.item b{display:inline-block;margin-bottom:3px}
+.item textarea{width:100%;height:38px;margin-top:4px}.item .x{float:right;padding:0 7px}.num{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;align-items:center}
+footer{grid-column:1/3;display:flex;gap:10px;padding:4px 8px;background:#2a3038;align-items:center;flex-wrap:wrap}
+</style></head><body>
+<header>
+<label class="btn">📂 Otevřít (STL, STEP, G-kód, značky)<input id="file" type="file" multiple accept=".stl,.step,.stp,.nc,.gcode,.ngc,.tap,.txt,.json" hidden></label>
+<button id="save">💾 Uložit značky</button><span class="sep"></span>
+<span id="tools"></span><span class="sep"></span>
+<button data-view="front">Zepředu</button><button data-view="top">Shora</button><button data-view="end">Od konce</button><button data-view="iso">Šikmo</button><button data-view="fit">Vše</button>
+</header>
+<div id="view"><div id="labels"></div><div id="hint"></div><div id="cursor"></div></div>
+<aside>
+<h3>Umístění dílu</h3>
+<div class="num"><button data-rot="x">Otočit X 90°</button><button data-rot="y">Otočit Y 90°</button><button data-rot="z">Otočit Z 90°</button></div>
+<div class="num">posun X <input id="ox" type="number" step="0.01" value="0"> Y <input id="oy" type="number" step="0.01" value="0"> Z <input id="oz" type="number" step="0.01" value="0"></div>
+<div id="dims" class="num"></div>
+<h3>Značky a míry</h3><div id="list"></div>
+</aside>
+<footer>Řez podle <select id="cutAx"><option value="">vypnuto</option><option>X</option><option>Y</option><option>Z</option></select><input id="cut" type="range" min="0" max="1000" value="500" style="width:260px"><span id="cutVal"></span><span class="sep"></span>
+<label><input id="showG" type="checkbox" checked> dráhy</label><label><input id="showR" type="checkbox"> rychloposuvy</label><span id="info"></span></footer>
+<!--SCRIPTS-->
+</body></html>

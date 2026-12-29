@@ -45,3 +45,15 @@ for name in ("czech.rs", "czech.tsv"):
 edit(src / "main.rs", "mod about;", "mod czech;\nmod about;")
 edit(src / "main.rs", "fn main() -> ExitCode {\n", "fn main() -> ExitCode {\n    czech::install();\n")
 print("Czech translation applied")
+
+# Kapsování: jen dvě položky v menu File, které spustí samostatné soubory vedle programu.
+# Když se menu v nové verzi změní, čeština se sestaví dál a jen chybí tlačítka.
+frame = src / "shell" / "frame.rs"
+anchor = """                ui.separator();
+                if ui.button("Settings…").clicked() {"""
+menu = (here / "overlay" / "kapsy_menu.rs").read_text(encoding="utf-8")
+if frame.is_file() and anchor in frame.read_text(encoding="utf-8"):
+    edit(frame, anchor, menu + anchor)
+    print("Pocket menu added")
+else:
+    print("::warning::Pocket menu not added: the File menu changed (see docs/kapsovani.md)")

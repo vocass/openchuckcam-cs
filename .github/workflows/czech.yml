@@ -52,6 +52,13 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           cargo build --release -p openchuck-ui
 
+      - name: Build the pocket tool and the drawing page
+        if: steps.find.outputs.new == 'yes'
+        shell: bash
+        run: |
+          (cd kapsy && cargo build --release --locked)
+          (cd zakreslovani && npm install --no-audit --no-fund && python build.py ../Zakreslovani.html)
+
       - name: Put it into the official package and publish
         if: steps.find.outputs.new == 'yes'
         shell: bash
@@ -60,6 +67,7 @@ jobs:
           7z x -oout "dl/${{ steps.find.outputs.asset }}" >/dev/null
           dir=$(dirname "$(find out -name openchuck-ui.exe | head -1)")
           cp upstream/target/release/openchuck-ui.exe "$dir/"
+          cp kapsy/target/release/kapsy.exe Zakreslovani.html "$dir/"
           (cd "$dir" && 7z a -tzip "$GITHUB_WORKSPACE/OpenChuckCAM-cestina.zip" . >/dev/null)
           gh release create "${{ steps.find.outputs.tag }}" OpenChuckCAM-cestina.zip \
             --title "Čeština pro ${{ steps.find.outputs.sha }}" \
