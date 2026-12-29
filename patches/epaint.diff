@@ -1,0 +1,74 @@
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-29 12:08:25.756344483 +0100
++++ b/src/lib.rs	2026-12-29 12:08:25.758885628 +0100
+@@ -47,6 +47,7 @@
+ mod texture_atlas;
+ mod texture_handle;
+ pub mod textures;
++pub mod translate;
+ pub mod util;
+ mod viewport;
+ 
+diff -ruN a/src/text/fonts.rs b/src/text/fonts.rs
+--- a/src/text/fonts.rs	2026-12-29 12:08:25.756837818 +0100
++++ b/src/text/fonts.rs	2026-12-29 12:08:25.759472371 +0100
+@@ -415,7 +415,13 @@
+     ///
+     /// The implementation uses memoization so repeated calls are cheap.
+     #[inline]
+-    pub fn layout_job(&mut self, job: LayoutJob) -> Arc<Galley> {
++    pub fn layout_job(&mut self, mut job: LayoutJob) -> Arc<Galley> {
++        crate::translate::translate_job(&mut job);
++        self.layout_job_untranslated(job)
++    }
++
++    /// Like [`Self::layout_job`], for text that must stay as it is (a text field's content).
++    pub fn layout_job_untranslated(&mut self, job: LayoutJob) -> Arc<Galley> {
+         *self.used_since_begin_pass = true;
+         let allow_split_paragraphs = true; // Optimization for editing text with many paragraphs.
+         self.galley_cache.layout(
+diff -ruN a/src/translate.rs b/src/translate.rs
+--- a/src/translate.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/src/translate.rs	2026-12-29 12:08:25.758478505 +0100
+@@ -0,0 +1,41 @@
++//! Czech build: a process-wide hook that replaces text just before it is laid out.
++use std::sync::{Arc, OnceLock};
++
++/// Returns the replacement for a piece of text, or `None` to keep it.
++pub type Translator = Box<dyn Fn(&str) -> Option<Arc<str>> + Send + Sync>;
++
++static TRANSLATOR: OnceLock<Translator> = OnceLock::new();
++
++/// Install the translator. Only the first call has an effect.
++pub fn set_translator(translator: Translator) {
++    let _ = TRANSLATOR.set(translator);
++}
++
++pub(crate) fn translate_job(job: &mut crate::text::LayoutJob) {
++    let Some(translator) = TRANSLATOR.get() else {
++        return;
++    };
++    // A job of one section is translated as a whole, a rich one section by section.
++    let mut text = String::new();
++    let mut sections = job.sections.clone();
++    let mut changed = false;
++    for section in &mut sections {
++        let range = section.byte_range.start.0..section.byte_range.end.0;
++        let Some(original) = job.text.get(range) else {
++            return;
++        };
++        let start = text.len();
++        match translator(original) {
++            Some(new) => {
++                changed = true;
++                text.push_str(&new);
++            }
++            None => text.push_str(original),
++        }
++        section.byte_range = crate::text::ByteIndex(start)..crate::text::ByteIndex(text.len());
++    }
++    if changed {
++        job.text = text;
++        job.sections = sections;
++    }
++}

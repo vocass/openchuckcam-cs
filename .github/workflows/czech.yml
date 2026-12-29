@@ -1,0 +1,67 @@
+name: Czech build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: OpenChuckCAM/OpenChuckCAM
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the newest official nightly
+        id: find
+        shell: bash
+        run: |
+          asset=$(gh release view nightly -R "$UPSTREAM" --json assets \
+            --jq '[.assets[].name | select(test("^openchuckcam-nightly-.*x86_64-pc-windows-msvc.zip$"))] | sort | last')
+          sha=$(echo "$asset" | sed -E 's/^openchuckcam-nightly-[0-9]+-([0-9a-f]+)-x86_64.*/\1/')
+          tag="cs-$sha-$(git rev-parse --short HEAD)"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "new=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=yes" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Get the source of that nightly
+        if: steps.find.outputs.new == 'yes'
+        shell: bash
+        run: |
+          git clone --quiet "https://github.com/$UPSTREAM.git" upstream
+          git -C upstream checkout --quiet ${{ steps.find.outputs.sha }}
+
+      - name: Build the Czech program
+        if: steps.find.outputs.new == 'yes'
+        shell: bash
+        run: |
+          python tools/apply.py upstream
+          cd upstream
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release -p openchuck-ui
+
+      - name: Put it into the official package and publish
+        if: steps.find.outputs.new == 'yes'
+        shell: bash
+        run: |
+          gh release download nightly -R "$UPSTREAM" -p "${{ steps.find.outputs.asset }}" -D dl
+          7z x -oout "dl/${{ steps.find.outputs.asset }}" >/dev/null
+          dir=$(dirname "$(find out -name openchuck-ui.exe | head -1)")
+          cp upstream/target/release/openchuck-ui.exe "$dir/"
+          (cd "$dir" && 7z a -tzip "$GITHUB_WORKSPACE/OpenChuckCAM-cestina.zip" . >/dev/null)
+          gh release create "${{ steps.find.outputs.tag }}" OpenChuckCAM-cestina.zip \
+            --title "Čeština pro ${{ steps.find.outputs.sha }}" \
+            --notes "Zdroj: https://github.com/$UPSTREAM/commit/${{ steps.find.outputs.sha }} (AGPL-3.0)" \
+            --latest
